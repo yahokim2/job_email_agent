@@ -6,3 +6,8 @@ python-dotenv==1.0.1
 requests==2.32.3
 voyageai==0.3.2
 pgvector==0.3.6
+langgraph==1.2.25
+langchain-anthropic==1.7.13
+langchain-core==1.8.5
+fastapi==0.165.0
+uvicorn==0.55.0

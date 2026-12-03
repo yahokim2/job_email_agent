@@ -2,6 +2,7 @@
 #   db        : PostgreSQL 16 + pgvector (데이터는 pgdata 볼륨에 영구 보관)
 #   backend   : Python — 메일 수집·파싱·임베딩 후 DB 저장 (실행이 끝나면 종료되는 작업형)
 #   dashboard : Next.js 대시보드 (공고 조회·상태 버튼·삭제·RAG 챗봇)
+#   agent     : LangGraph Tool Calling Agent API (FastAPI, POST /chat, 포트 8000)
 #
 # 실행:  docker compose up --build
 # 사전:  .env 파일에 API 키·Gmail 설정이 들어 있어야 함 (README 참고)
@@ -58,6 +59,29 @@ services:
       VOYAGE_API_KEY: ${VOYAGE_API_KEY}
     ports:
       - "3000:3000"
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  agent:
+    build: .                      # backend와 같은 이미지, 실행 명령만 다름
+    command: ["uvicorn", "agent.api:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
+    environment:
+      # .env의 DB_HOST=localhost / DB_PORT=5433은 Mac에서 직접 실행할 때용.
+      # 컨테이너 안에서는 서비스 이름 db의 내부 포트 5432로 접속해야 하므로 여기서 덮어씀
+      DB_HOST: db
+      DB_PORT: "5432"
+      DB_USER: ${DB_USER:-jobagent}
+      DB_PASSWORD: ${DB_PASSWORD:-jobagent}
+      DB_NAME: ${DB_NAME:-job_agent}
+      # env_file로 .env 전체를 넣지 않고 필요한 키만 전달 (Gmail 비밀번호 등 제외 — 최소 권한)
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
+      VOYAGE_API_KEY: ${VOYAGE_API_KEY}
+      AGENT_MODEL: ${AGENT_MODEL:-claude-sonnet-4-6}
+      TZ: Asia/Seoul
+    ports:
+      - "8000:8000"
     depends_on:
       db:
         condition: service_healthy

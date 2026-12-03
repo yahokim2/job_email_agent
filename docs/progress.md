@@ -176,3 +176,9 @@ LLM이 질문에 맞는 도구를 골라 여러 번 호출하는 LangGraph Agent
 ### 남은 문제
 - 범위 값의 정렬 기준(내림차순=최대값, 오름차순=최소값)은 하나의 정책임. "평균 단가" 같은 다른 기준이 필요하면 sort_by 추가
 - `search_postings`(의미 검색) 결과는 정렬 옵션이 없음. "여의도 공고 중 단가 높은 순"처럼 의미 검색과 정렬을 함께 요구하는 질문은 LLM이 `filter_postings`의 location 조건으로 대신해야 함
+
+---
+
+## 3단계: 대시보드 챗봇을 Agent에 연결 (2026-12-03)
+
+3단계는 ../job_dashboard/docs/progress.md 참고

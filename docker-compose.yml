@@ -1,7 +1,7 @@
 # 구인 메일 Agent — 멀티 컨테이너 구성
 #   db        : PostgreSQL 16 + pgvector (데이터는 pgdata 볼륨에 영구 보관)
 #   backend   : Python — 메일 수집·파싱·임베딩 후 DB 저장 (실행이 끝나면 종료되는 작업형)
-#   dashboard : Next.js 대시보드 (공고 조회·상태 버튼·삭제·RAG 챗봇)
+#   dashboard : Next.js 대시보드 (공고 조회·상태 버튼·삭제·챗봇 → agent 호출, CHAT_MODE=rag면 자체 RAG)
 #   agent     : LangGraph Tool Calling Agent API (FastAPI, POST /chat, 포트 8000)
 #
 # 실행:  docker compose up --build
@@ -57,11 +57,19 @@ services:
       DB_NAME: ${DB_NAME:-job_agent}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
       VOYAGE_API_KEY: ${VOYAGE_API_KEY}
+      # 챗봇 모드: agent(아래 agent 서비스에 위임, 기본) | rag(대시보드 자체 고정 RAG, 비교 데모용)
+      CHAT_MODE: ${CHAT_MODE:-agent}
+      AGENT_URL: http://agent:8000
     ports:
       - "3000:3000"
     depends_on:
       db:
         condition: service_healthy
+      # 기동 순서용으로만 의존. agent가 죽거나 뜨지 않아도 대시보드(공고 목록)는 정상 동작하고
+      # 챗봇만 502 메시지를 보여줌 (service_started: 헬스 대기 없음, required: false: 없어도 기동)
+      agent:
+        condition: service_started
+        required: false
     restart: unless-stopped
 
   agent:

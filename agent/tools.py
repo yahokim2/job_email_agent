@@ -20,6 +20,7 @@ from langchain_core.tools import tool
 
 from search import embed_query
 from agent.db import get_cursor
+from agent.parsing import sort_rows
 
 # 목록형 결과에 공통으로 넣는 컬럼 (상세 내용은 get_posting_detail로)
 LIST_COLUMNS = """
@@ -93,18 +94,23 @@ def filter_postings(
     is_closed: Optional[bool] = None,
     skill: Optional[str] = None,
     location: Optional[str] = None,
+    sort_by: Optional[Literal["duration_desc", "duration_asc", "pay_desc", "pay_asc"]] = None,
     limit: int = 10,
 ):
     """정확한 조건으로 구인 공고를 조회한다 (SQL 조건 검색). 지정한 조건만 AND로 적용된다.
 
     "관심 표시한 공고", "모집 중인 공고 몇 개야?", "Java 스킬 공고", "판교 근무 공고"처럼
-    상태·모집여부·스킬·지역으로 거르거나 개수를 셀 때 사용한다. 최근 수신 순으로 정렬된다.
+    상태·모집여부·스킬·지역으로 거르거나 개수를 셀 때 사용한다. 기본은 최근 수신 순.
+    "기간이 가장 긴", "단가 높은 순"처럼 기간·단가 비교나 순위가 필요하면 반드시 sort_by를 지정한다.
 
     Args:
         status: 대시보드 검토 상태. new=미검토, interested=관심, hold=보류, rejected=거절
         is_closed: true=모집 종료된 공고, false=모집 중인 공고
         skill: 필요 기술 이름 일부 (대소문자 무시 부분 일치, 예: "java", "react")
         location: 근무 위치 일부 (부분 일치, 예: "여의도", "판교", "재택")
+        sort_by: 정렬 기준. duration_desc=기간 긴 순(최대 기간 기준), duration_asc=기간 짧은 순(최소 기간 기준),
+            pay_desc=월 단가 높은 순(최대 단가 기준), pay_asc=월 단가 낮은 순(최소 단가 기준).
+            기간·단가 정보가 없는 공고는 맨 뒤로 간다. 결과 순서가 곧 순위다.
         limit: 돌려줄 최대 공고 수 (1~20, 기본 10). total_count에는 조건에 맞는 전체 개수가 들어간다.
     """
     limit = max(1, min(int(limit), MAX_LIMIT))
@@ -134,6 +140,9 @@ def filter_postings(
         cur.execute(f"SELECT count(*) AS n FROM job_postings WHERE {where}", params)
         total = cur.fetchone()["n"]
 
+        # 기간·단가는 텍스트라 SQL로 정렬할 수 없음 → sort_by가 있으면 조건에 맞는 행을 전부 가져와
+        # 파이썬에서 숫자로 바꿔 정렬한 뒤 limit만큼 자른다 (공고 수가 적어서 충분)
+        sql_limit = None if sort_by else limit
         cur.execute(
             f"""
             SELECT {LIST_COLUMNS}, detail_url
@@ -142,12 +151,18 @@ def filter_postings(
             ORDER BY received_at DESC NULLS LAST, id DESC
             LIMIT %s
             """,
-            params + [limit],
+            params + [sql_limit],  # LIMIT NULL = 제한 없음
         )
         rows = cur.fetchall()
 
+    if sort_by:
+        rows = sort_rows(rows, sort_by)[:limit]
+
     sources = _split_sources(rows)
-    return _to_json({"total_count": total, "returned": len(rows), "postings": rows}), sources
+    result = {"total_count": total, "returned": len(rows), "postings": rows}
+    if sort_by:
+        result["sorted_by"] = sort_by
+    return _to_json(result), sources
 
 
 @tool(response_format="content_and_artifact")

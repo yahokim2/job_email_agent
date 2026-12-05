@@ -28,3 +28,22 @@ def get_cursor():
             yield cur
     finally:
         conn.close()
+
+
+@contextmanager
+def get_write_cursor():
+    """쓰기 가능한 연결. update_posting_status 도구만 사용한다 (조회 도구는 get_cursor 그대로).
+
+    블록 안의 SQL 전체가 한 트랜잭션: 정상 종료하면 커밋, 예외가 나면 롤백.
+    → 상태 UPDATE와 기록 INSERT가 함께 반영되거나 함께 취소된다.
+    """
+    conn = psycopg2.connect(**DB_CONFIG)
+    try:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            yield cur
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()

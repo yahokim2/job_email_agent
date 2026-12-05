@@ -182,3 +182,57 @@ LLM이 질문에 맞는 도구를 골라 여러 번 호출하는 LangGraph Agent
 ## 3단계: 대시보드 챗봇을 Agent에 연결 (2026-12-03)
 
 3단계는 ../job_dashboard/docs/progress.md 참고
+
+---
+
+## 4단계: 상태 변경 도구 + 사용자 확인(human-in-the-loop) (2026-12-06)
+
+대시보드 쪽 변경은 ../job_dashboard/docs/progress.md 4단계 참고.
+
+### 설계 요약
+- 도구 `update_posting_status(id, status)` (status: interested/hold/rejected/new)
+  - 조회 도구는 기존 읽기 전용 연결 그대로, 이 도구만 `get_write_cursor()`(커밋/롤백) 사용
+  - SQL 고정 2문장, 한 트랜잭션: `UPDATE ... FROM (SELECT ... FOR UPDATE) old RETURNING old.status` + 기록 `INSERT`
+  - 없는/삭제된 공고, 이미 같은 상태면 확인 없이 바로 결과 반환
+- 확인: 도구 안에서 `interrupt({id,title,current_status,new_status})`로 멈춤 → API가 `pending_action`으로 반환
+  → `POST /chat/confirm {thread_id, approved}`가 `Command(resume={interrupt_id: approved})`로 재개. 거절이면 실행 안 함
+- 409: 확인 대기 중인 thread에 `/chat`, 대기 중이 아닌데 `/chat/confirm`. thread별 잠금으로 확인 중복 클릭 시 한 번만 실행
+- 실행 기록 `posting_status_log` (migration_006, `db/init`에도 반영): posting_id, old/new_status, `changed_via`(agent|dashboard), thread_id(agent만), changed_at. 실제로 값이 바뀐 경우만 기록. 승인·취소 결정은 서버 로그(INFO)에도 남김
+- CLI: `pending_action`이 오면 y/n으로 확인 (Ctrl+D·Ctrl+C는 취소)
+
+### 테스트 중 발견한 버그 → 두 겹으로 막음
+- 한 AI 메시지에 상태 변경 2건 → ToolNode가 스레드풀에서 동시 실행, resume 값은 노드 안 interrupt **호출 순서**로 짝지어져 경쟁 상태 → 거절한 건이 반영됨(테스트로 재현)
+- 1차: `bind_tools(TOOLS, parallel_tool_calls=False)` (조회 도구도 한 번에 하나씩 → 왕복 증가는 감수)
+- 2차: 그래도 여러 건이 오면 첫 건만 interrupt, 나머지는 `skipped`("한 번에 한 건씩만") 반환 → LLM이 다시 요청하면 따로 확인
+
+### 변경 파일
+| 파일 | 내용 |
+|---|---|
+| `migration_006_status_log.sql` (새 파일), `db/init/001_schema.sql` | 기록 테이블 |
+| `agent/db.py` | `get_write_cursor()` |
+| `agent/tools.py` | `update_posting_status`, `STATUS_LABELS`, 고정 SQL |
+| `agent/graph.py` | 도구 규칙 7~9, `parallel_tool_calls=False`, `build_graph(llm=)` (테스트용 주입) |
+| `agent/runner.py` | `resume_turn`, `get_pending`, `confirm_question`, 결과 정리를 `_summarize`로 공용화, `pending_action` 반환 |
+| `agent/api.py` | `PendingAction`, `POST /chat/confirm`, 409, thread별 잠금, INFO 로그 |
+| `agent/cli.py` | y/n 확인 루프 (재개 시 도구 호출 중복 출력 방지) |
+| `tests/test_status_change.py` (새 파일) | 가짜 LLM + 실제 그래프·DB 통합 테스트 7개. 실제 공고 대신 테스트 공고를 만들고 끝나면 삭제 |
+
+### 테스트 결과
+- 단위/통합 19개 통과 (상태 변경 테스트 5회 반복 모두 통과)
+- curl(대시보드 :3000 → agent 컨테이너), 임시 E2E 공고로 실행 후 삭제:
+
+| 테스트 | 결과 |
+|---|---|
+| "224번 관심으로 바꿔줘" | pending_action 반환, DB는 그대로 |
+| 대기 중 새 질문 / 대기 없는 confirm | 409 / 409 |
+| 승인 → 같은 thread "거절로" → 취소 | 관심 반영, 거절은 미반영. LLM이 "취소해서 변경하지 않았다"고 답함 |
+| 이미 같은 상태 | 확인 없이 "이미 관심 상태" |
+| "224번이랑 999999번 둘 다 보류" | 도구 호출 1건씩(병렬 꺼짐 확인), 224 확인·반영 후 999999는 "없는 공고" |
+| 기록 테이블 | agent 행에 thread_id, dashboard 행은 NULL, 취소·같은 값 PATCH는 행 없음 |
+| CLI y/n | 승인·거절 모두 정상 |
+
+### 남은 문제
+- 첫 테스트 실행 때 실제 공고 36·174번의 `status_updated_at`이 테스트 시각(2026-12-04 06:00 UTC)으로 덮어써짐 (status는 복구됨). 이후 테스트는 전용 테스트 공고만 사용
+- `changed_at`은 DB 시각(UTC), 서버 로그는 KST
+- 확인 대기 상태도 InMemorySaver라 agent 재시작 시 사라짐 → confirm이 409, 화면은 확인 상태를 풀고 오류 메시지 표시
+- 재개 시 ToolNode가 그 메시지의 도구를 다시 실행 → 병렬 호출을 껐으므로 현재는 상태 변경 도구 하나만 재실행됨(읽기 부분만 반복, 부작용 없음)
